@@ -677,6 +677,10 @@ def _is_non_existent(val: sp.Basic) -> bool:
         return True
     if val.has(sp.AccumBounds) or val.has(sp.Limit) or val.has(sp.zoo) or val.has(sp.nan):
         return True
+    # Infinito "embutido" em expressão (ex.: a^x com x→∞ devolve exp(oo*ln(a)/|ln(a)|)):
+    # o valor depende do parâmetro, não é um limite único.
+    if val not in (sp.oo, -sp.oo) and (val.has(sp.oo) or val.has(-sp.oo)):
+        return True
     if val not in (sp.oo, -sp.oo):
         simp = sp.simplify(val)
         if simp.has(sp.I):
@@ -704,7 +708,16 @@ def _eval_one_side(eval_expr: sp.Expr, var: sp.Symbol, pt: sp.Basic, side: str) 
     if raw in (sp.oo, -sp.oo):
         return raw
 
-    return sp.simplify(raw)
+    simplified = sp.simplify(raw)
+    # Racionaliza denominadores com radicais (ex.: -1/(√2-√3) -> √2+√3) só para resultados numéricos
+    if not simplified.free_symbols:
+        try:
+            rationalized = sp.radsimp(simplified)
+            if sp.count_ops(rationalized) <= sp.count_ops(simplified):
+                simplified = rationalized
+        except Exception:
+            pass
+    return simplified
 
 
 def _limits_equal(a: sp.Basic, b: sp.Basic) -> bool:
@@ -729,6 +742,7 @@ def _format_scalar_output(val: sp.Basic) -> str:
     s = str(val)
     s = s.replace("**", "^")
     s = re.sub(r"\blog\(", "ln(", s)
+    s = re.sub(r"\bexp\(([^()]*)\)", r"e^(\1)", s)
     s = re.sub(r"\bE\b", "e", s)
     return s
 
