@@ -45,7 +45,7 @@ Fonte: docs/Lista_limites_atualizada.docx (335 exercícios — Seções 1 a 19)
            x
 8.   lim  ℯ  + ln(x)
      x→e
-     Limite: 1 + e^e
+     Limite: 1 + exp(e)
 
 ------------------------------------------------------------------------------
 2) Calcule os limites, se existir.
@@ -615,7 +615,7 @@ Fonte: docs/Lista_limites_atualizada.docx (335 exercícios — Seções 1 a 19)
 90.  lim  ────────────────────
      x→0         n
           (x + 1)  - (1 + m⋅x)
-     Limite: 0 (supondo m ≠ n)
+     Limite: 0 (supondo n ≠ m)
 
                    n
           (1 - a⋅x)  - 1
@@ -645,7 +645,7 @@ Fonte: docs/Lista_limites_atualizada.docx (335 exercícios — Seções 1 a 19)
           x      - n⋅x - n + 1
 94.  lim  ────────────────────
      x→1         x - 1
-     Limite: Depende dos parâmetros
+     Limite: Depende de n
 
            r
           x  - 4⋅x + 3
@@ -666,7 +666,7 @@ Fonte: docs/Lista_limites_atualizada.docx (335 exercícios — Seções 1 a 19)
 97.  lim  ──────────────────────────
      x→a                  2
                    (x - a)
-     Limite: Depende dos parâmetros
+     Limite: Depende de a, n, r
 
             r
            ___
@@ -692,7 +692,7 @@ Fonte: docs/Lista_limites_atualizada.docx (335 exercícios — Seções 1 a 19)
 99.  lim  ──────
      x→1   r
           x  - 1
-     Limite: 1
+     Limite: 1 (supondo r ≠ 0)
 
            n    n
           x  - a
@@ -945,7 +945,7 @@ Fonte: docs/Lista_limites_atualizada.docx (335 exercícios — Seções 1 a 19)
            x  - x + 2
 3.   lim   ──────────
      x→±∞    x + 6
-     Limite: -∞: -∞ | +∞: +∞
+     Limite: ±∞
 
            x - 1
 4.   lim   ──────
@@ -964,19 +964,19 @@ Fonte: docs/Lista_limites_atualizada.docx (335 exercícios — Seções 1 a 19)
            x  + 1
 6.   lim   ──────
      x→±∞    x
-     Limite: -∞: -∞ | +∞: +∞
+     Limite: ±∞
 
             2
            x  - 5⋅x + 7
 7.   lim   ────────────
      x→±∞     x - 2
-     Limite: -∞: -∞ | +∞: +∞
+     Limite: ±∞
 
             2
            x  + 2⋅x + 3
 8.   lim   ────────────
      x→±∞     x + 1
-     Limite: -∞: -∞ | +∞: +∞
+     Limite: ±∞
 
               3      2
            2⋅x  - 9⋅x  + 4
@@ -1079,7 +1079,7 @@ Fonte: docs/Lista_limites_atualizada.docx (335 exercícios — Seções 1 a 19)
      x→±∞     ______________
              ╱  2
            ╲╱  x  - 3⋅x + 2
-     Limite: -∞: -1 | +∞: 1
+     Limite: ±1
 
               ______________
              ╱    2
@@ -1128,14 +1128,14 @@ Fonte: docs/Lista_limites_atualizada.docx (335 exercícios — Seções 1 a 19)
      x→±∞     __________
            3 ╱    3
            ╲╱  8⋅x  - 3
-     Limite: -∞: -∞ | +∞: +∞
+     Limite: ±∞
 
                  x
 11.  lim   ─────────────
      x→±∞     __________
            3 ╱    2
            ╲╱  8⋅x  + 2
-     Limite: -∞: -∞ | +∞: +∞
+     Limite: ±∞
 
               _________________
              ╱     2
@@ -1663,7 +1663,7 @@ Fonte: docs/Lista_limites_atualizada.docx (335 exercícios — Seções 1 a 19)
 3)   lim  ──────────────
      x→0        2
              sin (x)
-     Limite: Não existe (fora do domínio real)
+     Limite: não existe em ℝ (fora do domínio)
 
             ____________
           ╲╱ 1 - cos(x)
@@ -2221,7 +2221,7 @@ Fonte: docs/Lista_limites_atualizada.docx (335 exercícios — Seções 1 a 19)
           ℯ      - ℯ
 3/   lim  ───────────
      x→0    -2020⋅x
-     Limite: -e^3/2020
+     Limite: -exp(3)/2020
 
              6⋅x
           7⋅ℯ    - 5⋅x - 7
@@ -2285,5 +2285,5 @@ Fonte: docs/Lista_limites_atualizada.docx (335 exercícios — Seções 1 a 19)
      Limite: Não existe
 
 ==============================================================================
-Total de limites processados: 335 | Erros de execução: 0 | Tempo: 12.71s
+Total de limites processados: 335 | Erros de execução: 0 | Tempo: 11.39s
 ==============================================================================

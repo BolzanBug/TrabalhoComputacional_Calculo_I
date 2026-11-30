@@ -777,10 +777,10 @@ def _eval_one_side(
     var: sp.Symbol,
     pt: sp.Basic,
     side: str,
-) -> Tuple[SideStatus, Optional[sp.Basic]]:
+) -> Tuple[SideStatus, Optional[sp.Basic], Tuple[str, ...]]:
     """Calcula um limite lateral (ou no infinito) de forma rigorosa em R."""
     if not _is_real_on_side(eval_expr, var, pt, side):
-        return SideStatus.OUT_OF_DOMAIN, None
+        return SideStatus.OUT_OF_DOMAIN, None, ()
 
     try:
         if pt in (sp.oo, -sp.oo):
@@ -792,33 +792,34 @@ def _eval_one_side(
         else:
             raw = sp.limit(eval_expr, var, pt, side)
     except NotImplementedError:
-        return SideStatus.UNKNOWN, None
+        return SideStatus.UNKNOWN, None, ()
     except Exception:
-        return SideStatus.UNKNOWN, None
+        return SideStatus.UNKNOWN, None, ()
 
     if raw.has(sp.Limit):
-        return SideStatus.UNKNOWN, None
+        return SideStatus.UNKNOWN, None, ()
 
     if raw in (sp.zoo, sp.nan) or raw.has(sp.AccumBounds) or raw.has(sp.zoo) or raw.has(sp.nan):
-        return SideStatus.NON_EXISTENT, None
+        return SideStatus.NON_EXISTENT, None, ()
 
     extra_syms = (eval_expr.free_symbols | (pt.free_symbols if isinstance(pt, sp.Basic) else set())) - {var}
 
     if raw not in (sp.oo, -sp.oo) and (raw.has(sp.oo) or raw.has(-sp.oo)):
         if raw.has(sp.I):
-            return SideStatus.NON_EXISTENT, None
+            return SideStatus.NON_EXISTENT, None, ()
         if extra_syms:
-            return SideStatus.DEPENDS_ON_PARAMS, None
-        return SideStatus.NON_EXISTENT, None
+            dep_syms = sorted(s.name for s in (raw.free_symbols & extra_syms)) or sorted(s.name for s in extra_syms)
+            return SideStatus.DEPENDS_ON_PARAMS, None, tuple(dep_syms)
+        return SideStatus.NON_EXISTENT, None, ()
 
     if raw in (sp.oo, -sp.oo):
-        return SideStatus.OK, raw
+        return SideStatus.OK, raw, ()
 
     simplified = sp.simplify(raw)
     if simplified.has(sp.I):
-        return SideStatus.NON_EXISTENT, None
+        return SideStatus.NON_EXISTENT, None, ()
 
-    # Racionaliza denominadores numéricos com radicais (ex.: -1/(√2-√3) -> √2+√3)
+    # Racionaliza denominadores numéricos com radicais (ex.: -1/(-sqrt(3)+sqrt(2)) -> sqrt(2) + sqrt(3))
     if not simplified.free_symbols:
         try:
             rationalized = sp.radsimp(simplified)
@@ -831,22 +832,24 @@ def _eval_one_side(
         except Exception:
             pass
 
-    return SideStatus.OK, simplified
+    return SideStatus.OK, simplified, ()
 
 
 def _find_hidden_param_assumptions(
     eval_expr: sp.Expr,
+    display_expr: sp.Expr,
+    raw_expr: str,
     var: sp.Symbol,
     pt: sp.Basic,
     result: sp.Basic,
 ) -> list[str]:
     """
     Detecta hipóteses implícitas sobre parâmetros usadas ao cancelar denominadores
-    (ex.: '(x - a)^2 / (x^2 - a^2)' em x->a assume 'a ≠ 0'; Ex. 90 assume 'm ≠ n').
+    (ex.: Ex. 21 assume 'a ≠ 0'; Ex. 90 assume 'n ≠ m'; Ex. 99 assume 'r ≠ 0').
     """
     if pt in (sp.oo, -sp.oo) or result in (sp.oo, -sp.oo):
         return []
-    extra = (eval_expr.free_symbols | pt.free_symbols) - {var}
+    extra = (eval_expr.free_symbols | display_expr.free_symbols | pt.free_symbols) - {var}
     if not extra:
         return []
 
@@ -854,8 +857,30 @@ def _find_hidden_param_assumptions(
     conds: list[str] = []
     h = sp.Symbol("_h_ser", real=True)
 
-    for expr_form in (sp.cancel(eval_expr), eval_expr):
-        _, den = sp.fraction(expr_form)
+    # Inclui também o denominador antes de cancelamentos automáticos (ex.: (x^r - 1)/(x^r - 1))
+    candidates: list[sp.Expr] = [sp.cancel(eval_expr), eval_expr]
+    try:
+        disp_eval_like = display_expr.replace(LN_DISPLAY_FUNC, sp.log)
+        if not disp_eval_like.has(sp.Sum):
+            candidates.append(disp_eval_like)
+    except Exception:
+        pass
+
+    def _order_key(sym: sp.Symbol) -> Tuple[int, str]:
+        m = re.search(rf"\b{re.escape(sym.name)}\b", raw_expr)
+        return (m.start() if m else 10**9, sym.name)
+
+    for expr_form in candidates:
+        if expr_form == eval_expr or expr_form == sp.cancel(eval_expr):
+            _, den = sp.fraction(expr_form)
+        else:
+            # Em display_expr (evaluate=False), extrai fatores com expoente -1 no produto principal
+            den_factors = [
+                a.base for a in (expr_form.args if isinstance(expr_form, sp.Mul) else ())
+                if isinstance(a, sp.Pow) and a.exp == sp.Integer(-1)
+            ]
+            den = sp.Mul(*den_factors) if den_factors else sp.Integer(1)
+
         if den == 1:
             continue
         try:
@@ -889,7 +914,7 @@ def _find_hidden_param_assumptions(
                     if note not in conds:
                         conds.append(note)
             elif len(fsyms) == 2:
-                a_s, b_s = sorted(fsyms, key=lambda u: u.name)
+                a_s, b_s = sorted(fsyms, key=_order_key)
                 sols = sp.solve(factor, a_s)
                 if len(sols) == 1 and sols[0] == b_s:
                     note = f"{a_s} ≠ {b_s}"
@@ -918,26 +943,25 @@ def _format_scalar_output(val: sp.Basic) -> str:
     if val == -sp.oo:
         return "-∞"
 
-    def _fmt_exp(m: re.Match[str]) -> str:
-        inner = m.group(1).strip()
-        if re.match(r"^[a-zA-Z0-9_]+$", inner):
-            return f"e^{inner}"
-        return f"e^({inner})"
-
     s = str(val)
     s = s.replace("**", "^")
     s = re.sub(r"\blog\(", "ln(", s)
-    s = re.sub(r"\bexp\(([^()]*)\)", _fmt_exp, s)
     s = re.sub(r"\bE\b", "e", s)
     return s
 
 
-def _status_to_message(st: SideStatus) -> str:
+def _format_depends_msg(params: Tuple[str, ...]) -> str:
+    if params:
+        return f"Depende de {', '.join(params)}"
+    return "Depende dos parâmetros"
+
+
+def _status_to_message(st: SideStatus, params: Tuple[str, ...] = ()) -> str:
     """Traduz status de não-existência/indeterminação em mensagem clara."""
     if st == SideStatus.OUT_OF_DOMAIN:
-        return "Não existe (fora do domínio real)"
+        return "não existe em ℝ (fora do domínio)"
     if st == SideStatus.DEPENDS_ON_PARAMS:
-        return "Depende dos parâmetros"
+        return _format_depends_msg(params)
     if st == SideStatus.UNKNOWN:
         return "Não foi possível calcular"
     return "Não existe"
@@ -982,15 +1006,25 @@ def calculate_limit(
     pretty_in = format_input_paper(req.display_expr)
     header = format_limit_header(req.var, req.point, req.direction)
 
-    # Caso 1: x -> +-oo (compara -∞ e +∞ explicitamente)
+    # Caso 1: x -> +-oo
     if req.point == "+-oo":
-        st_pos, l_pos = _eval_one_side(req.eval_expr, req.var, sp.oo, "-")
-        st_neg, l_neg = _eval_one_side(req.eval_expr, req.var, -sp.oo, "+")
+        st_pos, l_pos, dep_pos = _eval_one_side(req.eval_expr, req.var, sp.oo, "-")
+        st_neg, l_neg, dep_neg = _eval_one_side(req.eval_expr, req.var, -sp.oo, "+")
 
         if st_pos == SideStatus.OK and st_neg == SideStatus.OK:
             assert l_pos is not None and l_neg is not None
             if _limits_equal(l_pos, l_neg):
                 return LimitResult(pretty_in, header, _format_scalar_output(l_pos), True)
+            # Só usa ±∞ ou ±valor quando o sinal do resultado acompanha o sinal do infinito (+ em +∞ e - em -∞)
+            if l_pos == sp.oo and l_neg == -sp.oo:
+                return LimitResult(pretty_in, header, "±∞", True)
+            if (
+                l_pos not in (sp.oo, -sp.oo)
+                and l_neg not in (sp.oo, -sp.oo)
+                and sp.simplify(l_pos + l_neg) == 0
+                and l_pos.is_positive is True
+            ):
+                return LimitResult(pretty_in, header, f"±{_format_scalar_output(l_pos)}", True)
             out_neg = _format_scalar_output(l_neg)
             out_pos = _format_scalar_output(l_pos)
             return LimitResult(pretty_in, header, f"-∞: {out_neg} | +∞: {out_pos}", True)
@@ -1003,59 +1037,69 @@ def calculate_limit(
             return LimitResult(pretty_in, header, f"{_format_scalar_output(l_neg)} (somente em -∞)", True)
 
         if SideStatus.DEPENDS_ON_PARAMS in (st_pos, st_neg):
-            return LimitResult(pretty_in, header, "Depende dos parâmetros", False)
+            merged_deps = tuple(sorted(set(dep_pos) | set(dep_neg)))
+            return LimitResult(pretty_in, header, _format_depends_msg(merged_deps), False)
         if SideStatus.UNKNOWN in (st_pos, st_neg):
             return LimitResult(pretty_in, header, "Não foi possível calcular", False)
         if st_pos == SideStatus.OUT_OF_DOMAIN and st_neg == SideStatus.OUT_OF_DOMAIN:
-            return LimitResult(pretty_in, header, "Não existe (fora do domínio real)", False)
+            return LimitResult(pretty_in, header, "não existe em ℝ (fora do domínio)", False)
         return LimitResult(pretty_in, header, "Não existe", False)
 
     # Caso 2: x -> +oo ou x -> -oo
     if req.point in (sp.oo, -sp.oo):
-        st, val = _eval_one_side(req.eval_expr, req.var, req.point, req.direction)
+        st, val, deps = _eval_one_side(req.eval_expr, req.var, req.point, req.direction)
         if st != SideStatus.OK or val is None:
-            return LimitResult(pretty_in, header, _status_to_message(st), False)
+            return LimitResult(pretty_in, header, _status_to_message(st, deps), False)
         return LimitResult(pretty_in, header, _format_scalar_output(val), True)
 
     # Caso 3: Limite lateral explícito (x -> a+ ou x -> a-)
     assert isinstance(req.point, sp.Basic)
     if req.direction in ("+", "-"):
-        st, val = _eval_one_side(req.eval_expr, req.var, req.point, req.direction)
+        st, val, deps = _eval_one_side(req.eval_expr, req.var, req.point, req.direction)
         if st != SideStatus.OK or val is None:
-            return LimitResult(pretty_in, header, _status_to_message(st), False)
-        assumptions = _find_hidden_param_assumptions(req.eval_expr, req.var, req.point, val)
+            return LimitResult(pretty_in, header, _status_to_message(st, deps), False)
+        assumptions = _find_hidden_param_assumptions(
+            req.eval_expr, req.display_expr, req.raw_expr, req.var, req.point, val
+        )
         suffix = f" (supondo {', '.join(assumptions)})" if assumptions else ""
         return LimitResult(pretty_in, header, f"{_format_scalar_output(val)}{suffix}", True)
 
     # Caso 4: Limite bilateral finito (x -> a)
-    st_r, l_right = _eval_one_side(req.eval_expr, req.var, req.point, "+")
-    st_l, l_left = _eval_one_side(req.eval_expr, req.var, req.point, "-")
+    st_r, l_right, deps_r = _eval_one_side(req.eval_expr, req.var, req.point, "+")
+    st_l, l_left, deps_l = _eval_one_side(req.eval_expr, req.var, req.point, "-")
 
     if st_r == SideStatus.OK and st_l == SideStatus.OK:
         assert l_right is not None and l_left is not None
         if not _limits_equal(l_right, l_left):
             return LimitResult(pretty_in, header, "Não existe", False)
-        assumptions = _find_hidden_param_assumptions(req.eval_expr, req.var, req.point, l_right)
+        assumptions = _find_hidden_param_assumptions(
+            req.eval_expr, req.display_expr, req.raw_expr, req.var, req.point, l_right
+        )
         suffix = f" (supondo {', '.join(assumptions)})" if assumptions else ""
         return LimitResult(pretty_in, header, f"{_format_scalar_output(l_right)}{suffix}", True)
 
     # Se apenas um dos lados pertence ao domínio real D_f, informa explicitamente
     if st_r == SideStatus.OK and st_l == SideStatus.OUT_OF_DOMAIN:
         assert l_right is not None
-        assumptions = _find_hidden_param_assumptions(req.eval_expr, req.var, req.point, l_right)
+        assumptions = _find_hidden_param_assumptions(
+            req.eval_expr, req.display_expr, req.raw_expr, req.var, req.point, l_right
+        )
         suffix = f" (supondo {', '.join(assumptions)})" if assumptions else ""
         return LimitResult(pretty_in, header, f"{_format_scalar_output(l_right)}{suffix} (somente pela direita)", True)
 
     if st_l == SideStatus.OK and st_r == SideStatus.OUT_OF_DOMAIN:
         assert l_left is not None
-        assumptions = _find_hidden_param_assumptions(req.eval_expr, req.var, req.point, l_left)
+        assumptions = _find_hidden_param_assumptions(
+            req.eval_expr, req.display_expr, req.raw_expr, req.var, req.point, l_left
+        )
         suffix = f" (supondo {', '.join(assumptions)})" if assumptions else ""
         return LimitResult(pretty_in, header, f"{_format_scalar_output(l_left)}{suffix} (somente pela esquerda)", True)
 
     if st_r == SideStatus.OUT_OF_DOMAIN and st_l == SideStatus.OUT_OF_DOMAIN:
-        return LimitResult(pretty_in, header, "Não existe (fora do domínio real)", False)
+        return LimitResult(pretty_in, header, "não existe em ℝ (fora do domínio)", False)
     if SideStatus.DEPENDS_ON_PARAMS in (st_r, st_l):
-        return LimitResult(pretty_in, header, "Depende dos parâmetros", False)
+        merged_deps = tuple(sorted(set(deps_r) | set(deps_l)))
+        return LimitResult(pretty_in, header, _format_depends_msg(merged_deps), False)
     if SideStatus.UNKNOWN in (st_r, st_l):
         return LimitResult(pretty_in, header, "Não foi possível calcular", False)
 
