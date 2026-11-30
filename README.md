@@ -16,8 +16,8 @@ Utiliza bibliotecas científicas e de terminal consolidadas:
 No terminal do WSL (Ubuntu/Debian) do outro computador, basta clonar o repositório e executar `./run.sh`:
 
 ```bash
-git clone <URL_DO_REPOSITORIO>
-cd trabalho_tosini
+git clone https://github.com/BolzanBug/TrabalhoComputacional_Calculo_I.git
+cd TrabalhoComputacional_Calculo_I
 ./run.sh
 ```
 
