@@ -139,7 +139,7 @@ def _replace_comma_decimals(text: str) -> str:
             and i + 1 < n
             and text[i - 1].isdigit()
             and text[i + 1].isdigit()
-            and (not paren_stack or paren_stack[-1] not in ("raiz", "root", "root_or_sqrt", "log"))
+            and (not paren_stack or paren_stack[-1] not in ("raiz", "root", "root_or_sqrt", "log", "soma", "sum"))
         ):
             out.append(".")
             i += 1
@@ -201,12 +201,12 @@ def _wrap_parenless_functions(text: str) -> str:
     em chamadas explícitas com parênteses, sem capturar operadores de soma/divisão
     nem invadir a próxima função trigonométrica.
     """
-    # 1) Potências de funções sem parênteses: cos^3 x, sin^2 2x, tan^4 pi x
+    # 1) Potências de funções sem parênteses: cos^3 x, sin^2 2x, cos^x x
     pow_fn_pat = re.compile(
-        r"(?<![a-zA-Z_])(sin|cos|tan|cot|sec|csc|ln|log)\s*(?:\^|\*\*)\s*([0-9]+)\s+(?!\()"
+        r"(?<![a-zA-Z_])(sin|cos|tan|cot|sec|csc|ln|log)\s*(?:\^|\*\*)\s*([0-9a-zA-Z]+)\s+(?!\()"
         r"((?:(?!(?<![a-zA-Z_])(?:" + FUNC_NAMES + r")(?![a-zA-Z0-9_]))[a-zA-Z0-9_.\s*])+)"
     )
-    text = pow_fn_pat.sub(lambda m: f"{m.group(1)}^{m.group(2)}({m.group(3).strip()})", text)
+    text = pow_fn_pat.sub(lambda m: f"({m.group(1)}({m.group(3).strip()}))^{m.group(2)}", text)
 
     # 2) Funções simples sem parênteses: sin 3x, cos pi x, ln x, sqrt x
     simple_fn_pat = re.compile(
@@ -312,6 +312,20 @@ def _build_local_dict(
         sub_label = str(base).translate(SUBSCRIPT_DIGITS)
         return sp.Function(f"log{sub_label}")(u)
 
+    def _soma(term: sp.Expr, idx_var: sp.Symbol, start: sp.Expr, end: sp.Expr, **kwargs: object) -> sp.Expr:
+        if for_display:
+            return sp.Sum(term, (idx_var, start, end))
+        n_sym = sp.Symbol("_N_sum_tmp", integer=True, positive=True)
+        closed = sp.Sum(term, (idx_var, start, n_sym)).doit()
+        if isinstance(closed, sp.Piecewise):
+            # Em limites (vizinhança furada), o ramo geral contínuo coincide por continuidade até no ponto isolado
+            for branch_expr, branch_cond in closed.args:
+                if branch_cond == sp.true:
+                    return branch_expr.subs(n_sym, end)
+        if not closed.has(sp.Sum):
+            return closed.subs(n_sym, end)
+        return sp.Sum(term, (idx_var, start, end)).doit()
+
     local: dict[str, object] = {
         "e": sp.E,
         "E": sp.E,
@@ -325,6 +339,8 @@ def _build_local_dict(
         "cbrt": _cbrt,
         "root": _root,
         "root_or_sqrt": _root_or_sqrt,
+        "soma": _soma,
+        "Sum": _soma,
         "ln": LN_DISPLAY_FUNC if for_display else sp.log,
         "log": _log_disp if for_display else sp.log,
         "log10": (lambda u, **kw: sp.Function("log₁₀")(u)) if for_display else (lambda u, **kw: sp.log(u, 10)),
@@ -647,7 +663,7 @@ def format_limit_header(var: sp.Symbol, point: sp.Basic | str, direction: str) -
     elif point == -sp.oo:
         pt_str = "-∞"
     else:
-        pt_str = _format_scalar_output(point)
+        pt_str = _format_scalar_output(point).replace("pi", "π")
         if direction == "+":
             pt_str += "⁺"
         elif direction == "-":
