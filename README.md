@@ -41,10 +41,12 @@ Caso queira apenas preparar o ambiente manualmente sem abrir o modo interativo:
 
 Comandos disponíveis dentro do modo interativo:
 - Digite qualquer função (ex.: `(x^2 - 3x + 2)/(4x^2 - 7x + 3)`), escolha a variável (`Enter` para `x`) e o ponto de tendência (ex.: `1`).
+- `guia` *(ou `ajuda`)* — exibe uma tabela completa com **todos os casos únicos** de funções e pontos.
 - `exemplos` — lista 15 exemplos reais extraídos das listas em `docs/`.
 - `ex 1` (até `ex 15`) ou `ex todos` — executa exemplos prontos da pasta `docs/`.
-- `ajuda` — mostra o guia rápido de sintaxe.
 - `sair` — encerra o programa.
+
+> 📖 **Guia detalhado com todos os casos únicos e regras de ouro**: consulte o arquivo **[GUIA_DE_USO.md](GUIA_DE_USO.md)** ou rode `./run.sh --guia`.
 
 ### 2. Cálculo Direto via Linha de Comando
 

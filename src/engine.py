@@ -1,6 +1,7 @@
 """
 Motor de interpretação matemática, formatação 2D estilo papel (entrada)
-e cálculo simbólico de limites utilizando SymPy.
+preservando a ordem exata digitada pelo usuário, e cálculo simbólico
+de limites utilizando SymPy.
 """
 
 from __future__ import annotations
@@ -37,7 +38,14 @@ SUPERSCRIPT_MAP = str.maketrans({
     "⁹": "^9",
 })
 
+SUBSCRIPT_DIGITS = str.maketrans("0123456789+-/()", "₀₁₂₃₄₅₆₇₈₉₊₋⧸₍₎")
+
 LN_DISPLAY_FUNC = sp.Function("ln")
+
+FUNC_NAMES = (
+    "asin|acos|atan|sinh|cosh|tanh|sin|cos|tan|cot|sec|csc|"
+    "ln|log10|log2|log|sqrt|cbrt|root_or_sqrt|root|exp|floor|ceil|Abs|abs"
+)
 
 
 @dataclass
@@ -65,14 +73,12 @@ def _replace_abs_bars(text: str) -> str:
     if "|" not in text:
         return text
 
-    # Usa contagem de abertura/fechamento baseada no contexto sintático
     result: list[str] = []
     open_bars = 0
     prev_non_space = ""
 
     for ch in text:
         if ch == "|":
-            # Uma barra abre Abs( se estiver no início ou após operador / '(' / ',' / ';'
             is_opening = (
                 open_bars == 0
                 or prev_non_space in ("", "(", "[", "{", ",", ";", "+", "-", "*", "/", "^", "=", "<", ">")
@@ -96,8 +102,123 @@ def _replace_abs_bars(text: str) -> str:
     return "".join(result)
 
 
-def _normalize_math_text(raw: str) -> str:
-    """Normaliza notação matemática em português, símbolos Unicode e atalhos comuns."""
+def _replace_comma_decimals(text: str) -> str:
+    """
+    Converte vírgula decimal (ex.: 0,5 -> 0.5) apenas fora de chamadas de funções
+    de múltiplos argumentos (como raiz(x, 3) ou log(x, 2)).
+    """
+    out: list[str] = []
+    paren_stack: list[str] = []
+    i = 0
+    n = len(text)
+
+    while i < n:
+        ch = text[i]
+        if ch == "(":
+            # Verifica qual identificador precede '('
+            j = i - 1
+            while j >= 0 and text[j].isspace():
+                j -= 1
+            end_id = j + 1
+            while j >= 0 and (text[j].isalnum() or text[j] == "_"):
+                j -= 1
+            ident = text[j + 1 : end_id].lower()
+            paren_stack.append(ident)
+            out.append(ch)
+            i += 1
+            continue
+        if ch == ")":
+            if paren_stack:
+                paren_stack.pop()
+            out.append(ch)
+            i += 1
+            continue
+        if (
+            ch == ","
+            and i > 0
+            and i + 1 < n
+            and text[i - 1].isdigit()
+            and text[i + 1].isdigit()
+            and (not paren_stack or paren_stack[-1] not in ("raiz", "root", "root_or_sqrt", "log"))
+        ):
+            out.append(".")
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
+def _rewrite_log_base(text: str, for_display: bool) -> Tuple[str, dict[str, object]]:
+    """
+    Suporta log_2(x - 2) e log_{1/2}(x):
+    - para cálculo (for_display=False): converte em log(arg, base)
+    - para exibição (for_display=True): mantém notação visual log₂(...) sem expandir para ln/ln
+    """
+    extra_locals: dict[str, object] = {}
+    counter = 0
+
+    def _find_matching_paren(s: str, open_idx: int) -> int:
+        depth = 0
+        for idx in range(open_idx, len(s)):
+            if s[idx] == "(":
+                depth += 1
+            elif s[idx] == ")":
+                depth -= 1
+                if depth == 0:
+                    return idx
+        raise ValueError("Parênteses desbalanceados após log_base.")
+
+    pattern = re.compile(r"(?<![a-zA-Z_])log_(?:\{([^{}]+)\}|\(([^()]+)\)|([a-zA-Z0-9]+))\s*\(")
+    while True:
+        m = pattern.search(text)
+        if not m:
+            break
+        base_str = (m.group(1) or m.group(2) or m.group(3) or "").strip()
+        open_paren = m.end() - 1
+        close_paren = _find_matching_paren(text, open_paren)
+        arg_str = text[open_paren + 1 : close_paren]
+
+        if for_display:
+            counter += 1
+            fn_alias = f"_logbase{counter}"
+            sub_label = base_str.translate(SUBSCRIPT_DIGITS)
+            extra_locals[fn_alias] = sp.Function(f"log{sub_label}")
+            replacement = f"{fn_alias}({arg_str})"
+        else:
+            replacement = f"log({arg_str}, {base_str})"
+
+        text = text[: m.start()] + replacement + text[close_paren + 1 :]
+
+    return text, extra_locals
+
+
+def _wrap_parenless_functions(text: str) -> str:
+    """
+    Converte aplicações sem parênteses como:
+      'sin 3x', 'cos pi x', 'sin 2 pi x', 'cos^3 x', 'sin x cos 2x', 'ln x'
+    em chamadas explícitas com parênteses, sem capturar operadores de soma/divisão
+    nem invadir a próxima função trigonométrica.
+    """
+    # 1) Potências de funções sem parênteses: cos^3 x, sin^2 2x, tan^4 pi x
+    pow_fn_pat = re.compile(
+        r"(?<![a-zA-Z_])(sin|cos|tan|cot|sec|csc|ln|log)\s*(?:\^|\*\*)\s*([0-9]+)\s+(?!\()"
+        r"((?:(?!(?<![a-zA-Z_])(?:" + FUNC_NAMES + r")(?![a-zA-Z0-9_]))[a-zA-Z0-9_.\s*])+)"
+    )
+    text = pow_fn_pat.sub(lambda m: f"{m.group(1)}^{m.group(2)}({m.group(3).strip()})", text)
+
+    # 2) Funções simples sem parênteses: sin 3x, cos pi x, ln x, sqrt x
+    simple_fn_pat = re.compile(
+        r"(?<![a-zA-Z_])(sin|cos|tan|cot|sec|csc|ln|log|sqrt|cbrt)\s+(?!\(|(?:\^|\*\*))"
+        r"((?:(?!(?<![a-zA-Z_])(?:" + FUNC_NAMES + r")(?![a-zA-Z0-9_]))[a-zA-Z0-9_.\s*])+)"
+    )
+    text = simple_fn_pat.sub(lambda m: f"{m.group(1)}({m.group(2).strip()})", text)
+    return text
+
+
+def _normalize_math_text(raw: str, for_display: bool = False) -> Tuple[str, dict[str, object]]:
+    """Normaliza notação matemática em português, colchetes, símbolos Unicode e atalhos comuns."""
     text = raw.strip()
     if not text:
         raise ValueError("A função não pode estar vazia.")
@@ -105,6 +226,17 @@ def _normalize_math_text(raw: str) -> str:
     # Remove prefixos como "f(x) =", "y =", "g(t) ="
     text = re.sub(r"^[a-zA-Z]\s*\(\s*[a-zA-Z]\s*\)\s*=\s*", "", text)
     text = re.sub(r"^[yY]\s*=\s*", "", text)
+
+    # Função maior inteiro [[x]] -> floor(x), e depois colchetes algébricos [...] -> (...)
+    text = re.sub(r"\[\[\s*([^\[\]]+?)\s*\]\]", r"floor(\1)", text)
+    text = text.replace("[", "(").replace("]", ")")
+
+    # Logaritmos com base subscrita log_2(...), log_{1/2}(...), log_(1/2)(...) ANTES de converter chaves algébricas
+    text, extra_locals = _rewrite_log_base(text, for_display=for_display)
+
+    # Chaves usadas apenas como agrupamento algébrico (sem ';' nem 'se' nem desigualdades)
+    if "{" in text and "}" in text and ";" not in text and not re.search(r"\bse\b|[<>!=]", text, flags=re.I):
+        text = text.replace("{", "(").replace("}", ")")
 
     # Normaliza caracteres Unicode comuns de PDFs/Word
     text = text.translate(SUPERSCRIPT_MAP)
@@ -132,47 +264,53 @@ def _normalize_math_text(raw: str) -> str:
     # Barras de módulo |...| -> Abs(...)
     text = _replace_abs_bars(text)
 
-    # Aliases em português para funções trigonométricas e raízes (com fronteira de palavra)
+    # Aliases em português: usa (?<![a-zA-Z_]) para funcionar mesmo colado em número (ex.: 2sen(x), 5tg^2(4x))
     pt_aliases = [
-        (r"\barcsen\b", "asin"),
-        (r"\barccos\b", "acos"),
-        (r"\barctg\b", "atan"),
-        (r"\barctan\b", "atan"),
-        (r"\bcotg\b", "cot"),
-        (r"\bcossec\b", "csc"),
-        (r"\bcosec\b", "csc"),
-        (r"\bsen\b", "sin"),
-        (r"\btg\b", "tan"),
-        (r"\braiz3\b", "cbrt"),
-        (r"\braiz\b", "root_or_sqrt"),
+        (r"(?<![a-zA-Z_])arcsen(?![a-zA-Z0-9_])", "asin"),
+        (r"(?<![a-zA-Z_])arccos(?![a-zA-Z0-9_])", "acos"),
+        (r"(?<![a-zA-Z_])arctg(?![a-zA-Z0-9_])", "atan"),
+        (r"(?<![a-zA-Z_])arctan(?![a-zA-Z0-9_])", "atan"),
+        (r"(?<![a-zA-Z_])cotg(?![a-zA-Z0-9_])", "cot"),
+        (r"(?<![a-zA-Z_])cossec(?![a-zA-Z0-9_])", "csc"),
+        (r"(?<![a-zA-Z_])cosec(?![a-zA-Z0-9_])", "csc"),
+        (r"(?<![a-zA-Z_])sen(?![a-zA-Z0-9_])", "sin"),
+        (r"(?<![a-zA-Z_])tg(?![a-zA-Z0-9_])", "tan"),
+        (r"(?<![a-zA-Z_])raiz3(?![a-zA-Z0-9_])", "cbrt"),
+        (r"(?<![a-zA-Z_])raiz(?![a-zA-Z0-9_])", "root_or_sqrt"),
     ]
     for pattern, repl in pt_aliases:
         text = re.sub(pattern, repl, text)
 
-    # Suporte a potências trigonométricas sem parênteses, ex.: "sin^2 2x" ou "cos^3 x"
-    # (Quando há parênteses, ex.: "sin^2(2x)", function_exponentiation do SymPy já resolve)
-    text = re.sub(
-        r"\b(sin|cos|tan|cot|sec|csc|ln|log)\s*(?:\^|\*\*)\s*([0-9]+)\s+(?!\()([0-9]*[a-zA-Z_][a-zA-Z0-9_]*)",
-        r"\1^\2(\3)",
-        text,
-    )
+    # Vírgula decimal fora de raiz(x, n) / log(x, b)
+    text = _replace_comma_decimals(text)
 
-    # Suporte a função trigonométrica aplicada sem parênteses simples: "sin 3x", "cos 2020x", "ln x"
-    text = re.sub(
-        r"\b(sin|cos|tan|cot|sec|csc|ln|log|sqrt|cbrt)\s+(?!\()([0-9]*[a-zA-Z_][a-zA-Z0-9_]*)",
-        r"\1(\2)",
-        text,
-    )
+    # Funções trigonométricas / log sem parênteses (ex.: sin 3x, cos pi x, cos^3 x)
+    text = _wrap_parenless_functions(text)
 
-    return text
+    return text, extra_locals
 
 
-def _build_local_dict(for_display: bool = False) -> dict[str, object]:
+def _build_local_dict(
+    for_display: bool = False,
+    extra_locals: Optional[dict[str, object]] = None,
+) -> dict[str, object]:
     """Cria o dicionário de símbolos reais, constantes e funções para o parser SymPy."""
-    def _root_or_sqrt(u: sp.Expr, n: Optional[sp.Expr] = None) -> sp.Expr:
+    def _cbrt(u: sp.Expr, **kwargs: object) -> sp.Expr:
+        return sp.root(u, 3, evaluate=not for_display)
+
+    def _root(u: sp.Expr, n: sp.Expr, **kwargs: object) -> sp.Expr:
+        return sp.root(u, n, evaluate=not for_display)
+
+    def _root_or_sqrt(u: sp.Expr, n: Optional[sp.Expr] = None, **kwargs: object) -> sp.Expr:
         if n is None:
-            return sp.sqrt(u)
-        return sp.root(u, n)
+            return sp.sqrt(u, evaluate=not for_display)
+        return sp.root(u, n, evaluate=not for_display)
+
+    def _log_disp(u: sp.Expr, base: Optional[sp.Expr] = None, **kwargs: object) -> sp.Expr:
+        if base is None:
+            return sp.Function("log")(u)
+        sub_label = str(base).translate(SUBSCRIPT_DIGITS)
+        return sp.Function(f"log{sub_label}")(u)
 
     local: dict[str, object] = {
         "e": sp.E,
@@ -184,13 +322,13 @@ def _build_local_dict(for_display: bool = False) -> dict[str, object]:
         "Abs": sp.Abs,
         "abs": sp.Abs,
         "sqrt": sp.sqrt,
-        "cbrt": lambda u: sp.root(u, 3),
-        "root": sp.root,
+        "cbrt": _cbrt,
+        "root": _root,
         "root_or_sqrt": _root_or_sqrt,
         "ln": LN_DISPLAY_FUNC if for_display else sp.log,
-        "log": sp.log,
-        "log10": lambda u: sp.log(u, 10),
-        "log2": lambda u: sp.log(u, 2),
+        "log": _log_disp if for_display else sp.log,
+        "log10": (lambda u, **kw: sp.Function("log₁₀")(u)) if for_display else (lambda u, **kw: sp.log(u, 10)),
+        "log2": (lambda u, **kw: sp.Function("log₂")(u)) if for_display else (lambda u, **kw: sp.log(u, 2)),
         "sin": sp.sin,
         "cos": sp.cos,
         "tan": sp.tan,
@@ -213,12 +351,100 @@ def _build_local_dict(for_display: bool = False) -> dict[str, object]:
         "Or": sp.Or,
     }
 
-    # Pré-registra letras latinas como símbolos reais (exceto 'e' e 'E', que são número de Euler)
     for ch in "abcdfghijklmnopqrstuvwxyzABCDFGHIJKLMNOPQRSTUVWXYZ":
         if ch not in local:
             local[ch] = sp.Symbol(ch, real=True)
 
+    if extra_locals:
+        local.update(extra_locals)
+
     return local
+
+
+def _clean_display_ast(node: sp.Basic, in_exponent: bool = False) -> sp.Basic:
+    """
+    Limpa artefatos do modo evaluate=False (como '1⋅(1/2)' -> '1/2' vertical e '-1⋅3' -> '-3')
+    SEM reordenar nenhuma parcela de soma (Add) ou produto (Mul).
+    """
+    if not isinstance(node, sp.Basic) or node.is_Atom:
+        return node
+
+    if isinstance(node, sp.Pow):
+        base = _clean_display_ast(node.args[0], in_exponent=in_exponent)
+        exp = _clean_display_ast(node.args[1], in_exponent=True)
+        return sp.Pow(base, exp, evaluate=False)
+
+    args = [_clean_display_ast(a, in_exponent=in_exponent) for a in node.args]
+
+    if isinstance(node, sp.Mul):
+        # 1) Combina (-1, Int(n)) -> Int(-n) apenas quando não for -1 * (1/q) fora de expoente
+        merged: list[sp.Basic] = []
+        i = 0
+        while i < len(args):
+            cur = args[i]
+            if (
+                cur == sp.Integer(-1)
+                and i + 1 < len(args)
+                and isinstance(args[i + 1], sp.Integer)
+                and int(args[i + 1]) != 1
+            ):
+                merged.append(sp.Integer(-int(args[i + 1])))
+                i += 2
+                continue
+            merged.append(cur)
+            i += 1
+
+        # 2) Remove fator '1⋅' redundante; dentro de expoentes usa Rational compacto (ex.: -2/3)
+        merged2: list[sp.Basic] = []
+        i = 0
+        while i < len(merged):
+            cur = merged[i]
+            if (
+                in_exponent
+                and isinstance(cur, sp.Integer)
+                and i + 1 < len(merged)
+                and isinstance(merged[i + 1], sp.Pow)
+                and merged[i + 1].exp == sp.Integer(-1)
+                and isinstance(merged[i + 1].base, sp.Integer)
+                and int(merged[i + 1].base) != 0
+            ):
+                merged2.append(sp.Rational(int(cur), int(merged[i + 1].base)))
+                i += 2
+                continue
+            if cur == sp.Integer(1) and len(merged) > 1:
+                i += 1
+                continue
+            merged2.append(cur)
+            i += 1
+
+        if not merged2:
+            return sp.Integer(1)
+        if len(merged2) == 1:
+            return merged2[0]
+        return sp.Mul(*merged2, evaluate=False)
+
+    if isinstance(node, sp.Add):
+        return sp.Add(*args, evaluate=False)
+
+    try:
+        return node.func(*args, evaluate=False)
+    except TypeError:
+        return node.func(*args)
+
+
+def _parse_single_expr(raw: str, for_display: bool) -> sp.Expr:
+    """Interpreta uma expressão algébrica individual em modo display (ordem preservada) ou eval."""
+    norm, extra = _normalize_math_text(raw, for_display=for_display)
+    local = _build_local_dict(for_display=for_display, extra_locals=extra)
+    parsed = parse_expr(
+        norm,
+        local_dict=local,
+        transformations=TRANSFORMATIONS,
+        evaluate=not for_display,
+    )
+    if for_display:
+        parsed = _clean_display_ast(parsed)  # type: ignore[assignment]
+    return parsed
 
 
 def _parse_condition(cond_str: str, for_display: bool = False) -> sp.Basic:
@@ -228,22 +454,22 @@ def _parse_condition(cond_str: str, for_display: bool = False) -> sp.Basic:
     if c.lower() in ("caso contrario", "caso contrário", "senao", "senão", "otherwise", "else", "true"):
         return sp.true
 
-    local = _build_local_dict(for_display=for_display)
-
-    # Intervalo duplo, ex.: "-2 <= x < 2" ou "-pi/2 < x < 0"
     chain_match = re.match(
         r"^(.+?)\s*(<=|<|>=|>)\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*(<=|<|>=|>)\s*(.+)$",
         c,
     )
     if chain_match:
         left_s, op1, mid_s, op2, right_s = chain_match.groups()
-        left_e = parse_expr(_normalize_math_text(left_s), local_dict=local, transformations=TRANSFORMATIONS)
-        mid_e = parse_expr(_normalize_math_text(mid_s), local_dict=local, transformations=TRANSFORMATIONS)
-        right_e = parse_expr(_normalize_math_text(right_s), local_dict=local, transformations=TRANSFORMATIONS)
+        left_e = _parse_single_expr(left_s, for_display=for_display)
+        mid_e = _parse_single_expr(mid_s, for_display=for_display)
+        right_e = _parse_single_expr(right_s, for_display=for_display)
         rel_map = {"<": sp.Lt, "<=": sp.Le, ">": sp.Gt, ">=": sp.Ge}
-        return sp.And(rel_map[op1](left_e, mid_e), rel_map[op2](mid_e, right_e))
+        return sp.And(
+            rel_map[op1](left_e, mid_e, evaluate=not for_display),
+            rel_map[op2](mid_e, right_e, evaluate=not for_display),
+            evaluate=not for_display,
+        )
 
-    # Igualdade / diferença / desigualdade simples
     for op_token, builder in (
         ("!=", sp.Ne),
         ("<=", sp.Le),
@@ -255,11 +481,11 @@ def _parse_condition(cond_str: str, for_display: bool = False) -> sp.Basic:
     ):
         if op_token in c:
             lhs_s, rhs_s = c.split(op_token, 1)
-            lhs = parse_expr(_normalize_math_text(lhs_s), local_dict=local, transformations=TRANSFORMATIONS)
-            rhs = parse_expr(_normalize_math_text(rhs_s), local_dict=local, transformations=TRANSFORMATIONS)
-            return builder(lhs, rhs)
+            lhs = _parse_single_expr(lhs_s, for_display=for_display)
+            rhs = _parse_single_expr(rhs_s, for_display=for_display)
+            return builder(lhs, rhs, evaluate=not for_display)
 
-    return parse_expr(_normalize_math_text(c), local_dict=local, transformations=TRANSFORMATIONS)
+    return _parse_single_expr(c, for_display=for_display)
 
 
 def _parse_brace_piecewise(raw: str, for_display: bool = False) -> sp.Expr:
@@ -273,11 +499,9 @@ def _parse_brace_piecewise(raw: str, for_display: bool = False) -> sp.Expr:
         raise ValueError("Função por partes vazia.")
 
     branches_raw = [b.strip() for b in inner.split(";") if b.strip()]
-    local = _build_local_dict(for_display=for_display)
     pieces: list[Tuple[sp.Expr, sp.Basic]] = []
 
     for branch in branches_raw:
-        # Separa expressão e condição pela última vírgula ou por " se "
         if "," in branch:
             expr_part, cond_part = branch.rsplit(",", 1)
         elif re.search(r"\bse\b", branch, flags=re.IGNORECASE):
@@ -288,15 +512,11 @@ def _parse_brace_piecewise(raw: str, for_display: bool = False) -> sp.Expr:
                 "Use o formato '{ expr1, se cond1; expr2, se cond2 }'."
             )
 
-        expr_parsed = parse_expr(
-            _normalize_math_text(expr_part),
-            local_dict=local,
-            transformations=TRANSFORMATIONS,
-        )
+        expr_parsed = _parse_single_expr(expr_part, for_display=for_display)
         cond_parsed = _parse_condition(cond_part, for_display=for_display)
         pieces.append((expr_parsed, cond_parsed))
 
-    return sp.Piecewise(*pieces, evaluate=False if for_display else True)
+    return sp.Piecewise(*pieces, evaluate=not for_display)
 
 
 def _to_real_odd_roots(expr: sp.Expr) -> sp.Expr:
@@ -317,10 +537,18 @@ def _to_real_odd_roots(expr: sp.Expr) -> sp.Expr:
     return expr.replace(_is_odd_rational_pow, _convert)
 
 
+def _is_piecewise_braces(text: str) -> bool:
+    """Distingue função por partes '{ expr, se x < 1; ... }' de chaves algébricas '{ (x+1)/x }'."""
+    if not (text.startswith("{") and text.endswith("}")):
+        return False
+    inner = text[1:-1]
+    return bool(";" in inner or re.search(r"\b(se|if|para|for|senao|senão|else)\b|[<>!=]", inner, flags=re.I))
+
+
 def parse_function(raw_expr: str) -> Tuple[sp.Expr, sp.Expr]:
     """
     Retorna (display_expr, eval_expr):
-    - display_expr: preserva notação visual de papel (raízes n-ésimas, ln(x), ramos Piecewise)
+    - display_expr: preserva a EXATA ordem digitada pelo usuário (evaluate=False + order='none')
     - eval_expr: preparada para avaliação simbólica real rigorosa no SymPy
     """
     stripped = raw_expr.strip()
@@ -328,21 +556,12 @@ def parse_function(raw_expr: str) -> Tuple[sp.Expr, sp.Expr]:
     stripped_no_prefix = re.sub(r"^[yY]\s*=\s*", "", stripped_no_prefix).strip()
 
     try:
-        if stripped_no_prefix.startswith("{") and stripped_no_prefix.endswith("}"):
+        if _is_piecewise_braces(stripped_no_prefix):
             display_expr = _parse_brace_piecewise(stripped_no_prefix, for_display=True)
             eval_expr = _parse_brace_piecewise(stripped_no_prefix, for_display=False)
         else:
-            norm = _normalize_math_text(raw_expr)
-            display_expr = parse_expr(
-                norm,
-                local_dict=_build_local_dict(for_display=True),
-                transformations=TRANSFORMATIONS,
-            )
-            eval_expr = parse_expr(
-                norm,
-                local_dict=_build_local_dict(for_display=False),
-                transformations=TRANSFORMATIONS,
-            )
+            display_expr = _parse_single_expr(raw_expr, for_display=True)
+            eval_expr = _parse_single_expr(raw_expr, for_display=False)
     except ValueError:
         raise
     except Exception as exc:
@@ -376,19 +595,15 @@ def parse_target_point(raw_point: str, explicit_dir: Optional[str] = None) -> Tu
 
     low = s_clean.lower().replace(" ", "")
 
-    # Mais ou menos infinito (±∞)
     if low in ("+-oo", "-+oo", "+-inf", "-+inf", "+-infinito", "-+infinito", "±oo", "±inf", "±infinito"):
         return "+-oo", "+-"
 
-    # Infinito positivo
     if low in ("oo", "+oo", "inf", "+inf", "infinito", "+infinito"):
         return sp.oo, "-"
 
-    # Infinito negativo
     if low in ("-oo", "-inf", "-infinito"):
         return -sp.oo, "+"
 
-    # Detecta sufixo de limite lateral ('+' ou '-') no final do ponto, ex.: '2+', '0-', '-1+'
     direction = "+-"
     if explicit_dir and explicit_dir.strip() in ("+", "-", "+-"):
         direction = explicit_dir.strip()
@@ -397,11 +612,7 @@ def parse_target_point(raw_point: str, explicit_dir: Optional[str] = None) -> Tu
         s_clean = s_clean[:-1].strip()
 
     try:
-        pt = parse_expr(
-            _normalize_math_text(s_clean),
-            local_dict=_build_local_dict(for_display=False),
-            transformations=TRANSFORMATIONS,
-        )
+        pt = _parse_single_expr(s_clean, for_display=False)
     except Exception as exc:
         raise ValueError(f"Ponto de limite inválido '{raw_point}': {exc}") from exc
 
@@ -414,8 +625,17 @@ def parse_target_point(raw_point: str, explicit_dir: Optional[str] = None) -> Tu
 
 
 def format_input_paper(display_expr: sp.Expr) -> str:
-    """Renderiza SOMENTE a função de entrada em 2D Unicode estilo escrita no papel."""
-    return sp.pretty(display_expr, use_unicode=True, root_notation=True)
+    """
+    Renderiza SOMENTE a função de entrada em 2D Unicode estilo escrita no papel,
+    sem quebrar linhas no meio (wrap_line=False) e sem reordenar termos (order='none').
+    """
+    return sp.pretty(
+        display_expr,
+        use_unicode=True,
+        root_notation=True,
+        wrap_line=False,
+        order="none",
+    )
 
 
 def format_limit_header(var: sp.Symbol, point: sp.Basic | str, direction: str) -> str:
@@ -441,7 +661,6 @@ def _is_non_existent(val: sp.Basic) -> bool:
         return True
     if val.has(sp.AccumBounds) or val.has(sp.Limit) or val.has(sp.zoo) or val.has(sp.nan):
         return True
-    # Verifica unidade imaginária após simplificação
     if val not in (sp.oo, -sp.oo):
         simp = sp.simplify(val)
         if simp.has(sp.I):
@@ -455,7 +674,6 @@ def _eval_one_side(eval_expr: sp.Expr, var: sp.Symbol, pt: sp.Basic, side: str) 
         if pt in (sp.oo, -sp.oo):
             raw = sp.limit(eval_expr, var, pt)
         elif eval_expr.has(sp.Piecewise):
-            # Substituição rigorosa x = pt ± h (h -> 0+) evita simplificação prematura no ponto x = pt
             h = sp.Symbol("_h_lim", positive=True, real=True)
             shifted = eval_expr.subs(var, pt + h if side == "+" else pt - h)
             raw = sp.limit(shifted, h, 0, "+")
@@ -492,7 +710,6 @@ def _format_scalar_output(val: sp.Basic) -> str:
     if val == -sp.oo:
         return "-∞"
 
-    # Substitui log natural por ln e E por e para leitura matemática natural
     s = str(val)
     s = s.replace("**", "^")
     s = re.sub(r"\blog\(", "ln(", s)
@@ -533,13 +750,12 @@ def calculate_limit(
 ) -> LimitResult:
     """
     Interpreta a função, gera a representação estilo papel da função de entrada
-    e retorna estritamente o limite na saída.
+    preservando sua ordem original, e retorna estritamente o limite na saída.
     """
     req = build_request(raw_expr, raw_point, raw_var=raw_var, explicit_dir=explicit_dir)
     pretty_in = format_input_paper(req.display_expr)
     header = format_limit_header(req.var, req.point, req.direction)
 
-    # Caso 1: x -> +-oo (calcula +oo e -oo)
     if req.point == "+-oo":
         l_pos = _eval_one_side(req.eval_expr, req.var, sp.oo, "-")
         l_neg = _eval_one_side(req.eval_expr, req.var, -sp.oo, "+")
@@ -548,7 +764,6 @@ def calculate_limit(
         if l_pos is not None and l_neg is not None:
             if _limits_equal(l_pos, l_neg):
                 return LimitResult(pretty_in, header, _format_scalar_output(l_pos), True)
-            # Simetria ±L (como ±∞, ±1, ±1/3 nas listas)
             if (l_pos == sp.oo and l_neg == -sp.oo) or (l_pos == -sp.oo and l_neg == sp.oo):
                 return LimitResult(pretty_in, header, "±∞", True)
             if l_pos not in (sp.oo, -sp.oo) and l_neg not in (sp.oo, -sp.oo):
@@ -558,19 +773,16 @@ def calculate_limit(
             out_pos = _format_scalar_output(l_pos)
             out_neg = _format_scalar_output(l_neg)
             return LimitResult(pretty_in, header, f"{out_neg}, {out_pos}", True)
-        # Se apenas um dos lados no infinito existe em R
         only = l_pos if l_pos is not None else l_neg
         assert only is not None
         return LimitResult(pretty_in, header, _format_scalar_output(only), True)
 
-    # Caso 2: x -> +oo ou x -> -oo
     if req.point in (sp.oo, -sp.oo):
         val = _eval_one_side(req.eval_expr, req.var, req.point, req.direction)
         if val is None:
             return LimitResult(pretty_in, header, "Não existe", False)
         return LimitResult(pretty_in, header, _format_scalar_output(val), True)
 
-    # Caso 3: Limite lateral explícito (x -> a+ ou x -> a-)
     assert isinstance(req.point, sp.Basic)
     if req.direction in ("+", "-"):
         val = _eval_one_side(req.eval_expr, req.var, req.point, req.direction)
@@ -578,7 +790,6 @@ def calculate_limit(
             return LimitResult(pretty_in, header, "Não existe", False)
         return LimitResult(pretty_in, header, _format_scalar_output(val), True)
 
-    # Caso 4: Limite bilateral finito (x -> a): existe somente se L+ == L-
     l_right = _eval_one_side(req.eval_expr, req.var, req.point, "+")
     l_left = _eval_one_side(req.eval_expr, req.var, req.point, "-")
 

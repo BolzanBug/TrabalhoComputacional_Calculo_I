@@ -136,3 +136,48 @@ def test_other_variable_auto_inference(capsys: pytest.CaptureFixture[str]) -> No
     out = capsys.readouterr().out
     assert code == 0
     assert "Limite: 16" in out
+
+
+def test_input_order_preserved_without_reordering() -> None:
+    """Garante que a função de entrada mantém a ordem exata digitada pelo usuário."""
+    r1 = calculate_limit("(x^n - a^n) / (x - a)", "a")
+    assert "- a" not in r1.pretty_input.splitlines()[0].lstrip()[:3]
+    assert "x - a" in r1.pretty_input
+
+    r2 = calculate_limit("ln(x) + 4x", "4")
+    assert r2.pretty_input.strip() == "ln(x) + 4⋅x"
+
+    r3 = calculate_limit("(sqrt(9x^2 + x - 1) - x - 1) / (x + 3)", "+-oo")
+    # Não deve reordenar para '-x + √...'
+    assert not any(line.strip().startswith("-x") for line in r3.pretty_input.splitlines())
+
+    r4 = calculate_limit("sqrt(16x^2 + 7x + 1) - sqrt(x^2 + 5x + 2) - sqrt(9x^2 + 4x + 3)", "oo")
+    # Com wrap_line=False, toda a diferença de 3 radicais permanece em apenas 3 linhas de altura (sem quebrar no meio)
+    assert len(r4.pretty_input.splitlines()) == 3
+
+
+@pytest.mark.parametrize(
+    "expr,point,expected",
+    [
+        ("2sen(x) / x", "0", "2"),
+        ("5sen^2 2x / x^2", "0", "20"),
+        ("[(x + 3)^2 - 16] / (x^2 - 1)", "1", "4"),
+        ("log_2(x - 2) + 1", "4", "2"),
+        ("|log_{1/2}(x)| - 1", "2", "0"),
+        ("[[x]] * x + 1", "2-", "3"),
+        ("arcsen(x) / x", "0", "1"),
+        ("(1/2)^(x - 2) + 1", "2", "2"),
+        ("x^(-2/3) + 6", "8", "25/4"),
+        ("(cbrt(x - 1) + cbrt(x + 1)) sen 2x / (1 - cos pi x)", "0", "8/(3*pi^2)"),
+    ],
+)
+def test_unique_guide_cases(expr: str, point: str, expected: str) -> None:
+    res = calculate_limit(expr, point)
+    assert res.output == expected
+
+
+def test_cli_guide_command(capsys: pytest.CaptureFixture[str]) -> None:
+    code = cli_main(["--guia"])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "Guia Completo de Funções" in out
