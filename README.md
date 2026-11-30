@@ -87,7 +87,7 @@ Comandos disponíveis dentro do modo interativo:
 
 ## Rodando a suíte de testes e saída completa (`docs/`)
 
-Para executar os 91 testes automatizados cobrindo as listas da pasta `docs/`:
+Para executar os 104 testes automatizados cobrindo as listas da pasta `docs/`:
 
 ```bash
 .venv/bin/pytest -v

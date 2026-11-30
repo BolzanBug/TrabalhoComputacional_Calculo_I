@@ -87,7 +87,7 @@ DOC_EXAMPLES: list[DocExample] = [
         expr="(sqrt(9x^2 + x - 1) - x - 1) / (x + 3)",
         var="x",
         point="+-oo",
-        gabarito="-4, 2",
+        gabarito="-∞: -4 | +∞: 2",
     ),
     DocExample(
         id_ref="Lista Limites - Seção 8 #9",
