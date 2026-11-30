@@ -1,0 +1,11 @@
+# Garante quebras de linha LF (Linux/WSL) mesmo se clonado pelo Git do Windows
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf
+*.toml text eol=lf
+*.txt text eol=lf
+*.md text eol=lf
+
+# Arquivos binários da pasta docs
+*.pdf binary
+*.docx binary

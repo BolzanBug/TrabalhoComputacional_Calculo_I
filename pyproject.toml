@@ -1,0 +1,14 @@
+[project]
+name = "calculadora-limites"
+version = "1.0.0"
+description = "Calculadora simbólica de limites no terminal com visualização estilo papel (SymPy + Rich)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "sympy>=1.13.0",
+    "rich>=13.7.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
