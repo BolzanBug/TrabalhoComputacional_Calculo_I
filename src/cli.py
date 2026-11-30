@@ -307,7 +307,7 @@ def interactive_loop() -> int:
 
         default_var = _infer_default_var(raw_expr)
         try:
-            raw_var = console.input(f"[bold]Variável[/bold] [dim][padrão: {default_var}][/dim]: ").strip()
+            raw_var = console.input(f"[bold]Variável[/bold] [dim]\\[padrão: {default_var}][/dim]: ").strip()
             if not raw_var:
                 raw_var = default_var
 

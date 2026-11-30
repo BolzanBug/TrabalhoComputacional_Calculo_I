@@ -85,10 +85,12 @@ Comandos disponíveis dentro do modo interativo:
 
 ---
 
-## Rodando a suíte de testes (`docs/`)
+## Rodando a suíte de testes e saída completa (`docs/`)
 
-Para executar os 73 testes automatizados cobrindo as listas da pasta `docs/`:
+Para executar os 91 testes automatizados cobrindo as listas da pasta `docs/`:
 
 ```bash
 .venv/bin/pytest -v
 ```
+
+O arquivo **[saida_lista_limites.txt](saida_lista_limites.txt)** já contém todos os **335 limites** de `docs/Lista_limites_atualizada.docx` desenhados em 2D com seus resultados calculados pelo programa (gerado via `.venv/bin/python scripts/gerar_saida_lista.py`).

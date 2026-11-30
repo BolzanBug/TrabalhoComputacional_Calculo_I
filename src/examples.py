@@ -90,12 +90,12 @@ DOC_EXAMPLES: list[DocExample] = [
         gabarito="-4, 2",
     ),
     DocExample(
-        id_ref="Lista Limites - Seção 7 #11",
+        id_ref="Lista Limites - Seção 8 #9",
         categoria="Limite no infinito (raiz cúbica)",
-        expr="x / cbrt(8x^3 + 2)",
+        expr="cbrt(x^3 + x^2 + 1) - x",
         var="x",
         point="oo",
-        gabarito="1/2",
+        gabarito="1/3",
     ),
     DocExample(
         id_ref="Lista Limites - Seção 8 #12",

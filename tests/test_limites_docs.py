@@ -181,3 +181,19 @@ def test_cli_guide_command(capsys: pytest.CaptureFixture[str]) -> None:
     out = capsys.readouterr().out
     assert code == 0
     assert "Guia Completo de Funções" in out
+
+
+@pytest.mark.parametrize(
+    "expr,point,expected",
+    [
+        ("sin x^2 / x^2", "0", "1"),
+        ("sqrt(1 - cos x^2) / (1 - cos x)", "0", "sqrt(2)"),
+        ("e^x + ln(x)", "e", "1 + e^e"),
+        ("(e^(x + 3) - e^3) / (-2020x)", "0", "-e^3/2020"),
+        ("a^x", "oo", "Não existe"),
+        ("(x^2 - 3) / (sqrt(x^2 - 1) - sqrt(2))", "2", "sqrt(2) + sqrt(3)"),
+    ],
+)
+def test_presentation_edge_cases(expr: str, point: str, expected: str) -> None:
+    res = calculate_limit(expr, point)
+    assert res.output == expected

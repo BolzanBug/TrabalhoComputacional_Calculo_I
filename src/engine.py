@@ -201,17 +201,17 @@ def _wrap_parenless_functions(text: str) -> str:
     em chamadas explícitas com parênteses, sem capturar operadores de soma/divisão
     nem invadir a próxima função trigonométrica.
     """
-    # 1) Potências de funções sem parênteses: cos^3 x, sin^2 2x, cos^x x
+    # 1) Potências de funções sem parênteses: cos^3 x, sin^2 2x, cos^x x, sin^2 x^3
     pow_fn_pat = re.compile(
         r"(?<![a-zA-Z_])(sin|cos|tan|cot|sec|csc|ln|log)\s*(?:\^|\*\*)\s*([0-9a-zA-Z]+)\s+(?!\()"
-        r"((?:(?!(?<![a-zA-Z_])(?:" + FUNC_NAMES + r")(?![a-zA-Z0-9_]))[a-zA-Z0-9_.\s*])+)"
+        r"((?:(?!(?<![a-zA-Z_])(?:" + FUNC_NAMES + r")(?![a-zA-Z0-9_]))[a-zA-Z0-9_.\s*\^])+)"
     )
     text = pow_fn_pat.sub(lambda m: f"({m.group(1)}({m.group(3).strip()}))^{m.group(2)}", text)
 
-    # 2) Funções simples sem parênteses: sin 3x, cos pi x, ln x, sqrt x
+    # 2) Funções simples sem parênteses: sin 3x, cos x^2, cos pi x, ln x, sqrt x
     simple_fn_pat = re.compile(
         r"(?<![a-zA-Z_])(sin|cos|tan|cot|sec|csc|ln|log|sqrt|cbrt)\s+(?!\(|(?:\^|\*\*))"
-        r"((?:(?!(?<![a-zA-Z_])(?:" + FUNC_NAMES + r")(?![a-zA-Z0-9_]))[a-zA-Z0-9_.\s*])+)"
+        r"((?:(?!(?<![a-zA-Z_])(?:" + FUNC_NAMES + r")(?![a-zA-Z0-9_]))[a-zA-Z0-9_.\s*\^])+)"
     )
     text = simple_fn_pat.sub(lambda m: f"{m.group(1)}({m.group(2).strip()})", text)
     return text
@@ -237,6 +237,9 @@ def _normalize_math_text(raw: str, for_display: bool = False) -> Tuple[str, dict
     # Chaves usadas apenas como agrupamento algébrico (sem ';' nem 'se' nem desigualdades)
     if "{" in text and "}" in text and ";" not in text and not re.search(r"\bse\b|[<>!=]", text, flags=re.I):
         text = text.replace("{", "(").replace("}", ")")
+
+    if text.count("(") != text.count(")"):
+        raise ValueError("Parênteses '(' e ')' desbalanceados na função.")
 
     # Normaliza caracteres Unicode comuns de PDFs/Word
     text = text.translate(SUPERSCRIPT_MAP)
@@ -739,10 +742,16 @@ def _format_scalar_output(val: sp.Basic) -> str:
     if val == -sp.oo:
         return "-∞"
 
+    def _fmt_exp(m: re.Match[str]) -> str:
+        inner = m.group(1).strip()
+        if re.match(r"^[a-zA-Z0-9_]+$", inner):
+            return f"e^{inner}"
+        return f"e^({inner})"
+
     s = str(val)
     s = s.replace("**", "^")
     s = re.sub(r"\blog\(", "ln(", s)
-    s = re.sub(r"\bexp\(([^()]*)\)", r"e^(\1)", s)
+    s = re.sub(r"\bexp\(([^()]*)\)", _fmt_exp, s)
     s = re.sub(r"\bE\b", "e", s)
     return s
 
